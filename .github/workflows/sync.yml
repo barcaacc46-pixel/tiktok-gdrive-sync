@@ -27,18 +27,9 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Setup rclone
-        uses: AnimMouse/setup-rclone@v1
-
-      - name: Configure rclone
-        env:
-          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
-        run: |
-          mkdir -p ~/.config/rclone
-          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
-
       - name: Run TikTok Sync
         env:
-          RCLONE_REMOTE: gdrive
+          GDRIVE_GAS_URL: ${{ secrets.GDRIVE_GAS_URL }}
+          GDRIVE_GAS_SECRET: ${{ secrets.GDRIVE_GAS_SECRET }}
           TIKTOK_COOKIES: ${{ secrets.TIKTOK_COOKIES }}
         run: python src/sync_tiktok.py

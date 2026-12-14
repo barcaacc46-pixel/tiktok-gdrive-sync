@@ -1,13 +1,16 @@
 """
-TikTok to Google Drive Parallel Syncer.
+TikTok to Google Drive Parallel Syncer (via Google Apps Script).
 
 Monitors configured TikTok usernames, detects new videos and photo slides,
-downloads up to 10 items concurrently, uploads them to Google Drive via rclone,
-and maintains history.json on Google Drive to prevent duplicates.
+downloads up to 10 items concurrently, uploads them to Google Drive via
+Google Apps Script Web App, and maintains history.json on Google Drive
+to prevent duplicates.
 """
 
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import shutil
 import tempfile
@@ -18,7 +21,8 @@ import aiohttp
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ACCOUNTS_FILE = ROOT_DIR / "accounts.json"
-RCLONE_REMOTE = os.environ.get("RCLONE_REMOTE", "gdrive")
+GAS_URL = os.environ.get("GDRIVE_GAS_URL", "").strip()
+GAS_SECRET = os.environ.get("GDRIVE_GAS_SECRET", "tiktok-sync-secret").strip()
 TIKTOK_COOKIES = os.environ.get("TIKTOK_COOKIES", "").strip()
 TIKWM_API = "https://www.tikwm.com/api/"
 
@@ -46,31 +50,74 @@ def load_config() -> dict[str, Any]:
         return json.load(f)
 
 
-async def load_history(drive_folder: str, work_dir: Path) -> dict[str, list[str]]:
-    """Download history.json from Google Drive, or return empty dict if not found."""
-    local_history = work_dir / "history.json"
-    remote_path = f"{RCLONE_REMOTE}:{drive_folder}/history.json"
-    code, _, _ = await run_cmd("rclone", "copyto", remote_path, str(local_history))
-    if code == 0 and local_history.exists():
+async def gas_post(session: aiohttp.ClientSession, payload: dict[str, Any]) -> dict[str, Any]:
+    """Send a JSON request to the Google Apps Script Web App."""
+    body = {"secret": GAS_SECRET, **payload}
+    async with session.post(GAS_URL, json=body, timeout=180) as resp:
+        text = await resp.text()
         try:
-            with local_history.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-        except json.JSONDecodeError:
-            pass
-    return {}
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Invalid GAS response ({resp.status}): {text[:200]}") from exc
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error") or f"GAS error: {text[:200]}")
+        return data
 
 
-async def save_history(drive_folder: str, work_dir: Path, history: dict[str, list[str]]) -> None:
-    """Upload updated history.json back to Google Drive."""
-    local_history = work_dir / "history.json"
-    with local_history.open("w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2)
-    remote_path = f"{RCLONE_REMOTE}:{drive_folder}/history.json"
-    code, _, err = await run_cmd("rclone", "copyto", str(local_history), remote_path)
-    if code != 0:
-        print(f"[WARN] Failed to upload history.json: {err.strip()}")
+async def load_history(session: aiohttp.ClientSession, drive_folder: str) -> dict[str, list[str]]:
+    """Fetch history.json from Google Drive via Apps Script."""
+    try:
+        res = await gas_post(session, {"action": "get_history", "drive_folder": drive_folder})
+        history = res.get("history")
+        return history if isinstance(history, dict) else {}
+    except Exception as exc:
+        print(f"[WARN] Could not load history.json, starting fresh: {exc}")
+        return {}
+
+
+async def save_history(
+    session: aiohttp.ClientSession, drive_folder: str, history: dict[str, list[str]]
+) -> None:
+    """Save updated history.json back to Google Drive via Apps Script."""
+    try:
+        await gas_post(
+            session,
+            {"action": "save_history", "drive_folder": drive_folder, "history": history},
+        )
+    except Exception as exc:
+        print(f"[WARN] Failed to save history.json: {exc}")
+
+
+async def upload_directory_to_drive(
+    session: aiohttp.ClientSession,
+    item_dir: Path,
+    drive_folder: str,
+    username: str,
+) -> bool:
+    """Upload all files inside item_dir (and any slide subfolder) to Google Drive."""
+    files = [p for p in item_dir.rglob("*") if p.is_file()]
+    if not files:
+        return False
+
+    for file_path in files:
+        rel = file_path.relative_to(item_dir)
+        subfolder = rel.parent.as_posix() if rel.parent != Path(".") else ""
+        mime_type, _ = mimetypes.guess_type(file_path.name)
+        encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+
+        await gas_post(
+            session,
+            {
+                "action": "upload",
+                "drive_folder": drive_folder,
+                "username": username,
+                "subfolder": subfolder,
+                "filename": file_path.name,
+                "mime_type": mime_type or "application/octet-stream",
+                "data": encoded,
+            },
+        )
+    return True
 
 
 async def fetch_posts_ytdlp(username: str, cookies_file: Path | None) -> list[dict[str, str]]:
@@ -190,7 +237,7 @@ async def process_post(
     cookies_file: Path | None,
     tmp_root: Path,
 ) -> str | None:
-    """Download one post (video or slide) and move it to Google Drive. Returns vid on success."""
+    """Download one post (video or slide) and upload it to Google Drive. Returns vid on success."""
     vid = post["id"]
     post_url = post["url"]
 
@@ -218,10 +265,12 @@ async def process_post(
                     print(f"[FAIL] @{username} -> {vid}")
                     return None
 
-            remote_dest = f"{RCLONE_REMOTE}:{drive_folder}/{username}/"
-            up_code, _, up_err = await run_cmd("rclone", "move", str(item_dir), remote_dest)
-            if up_code != 0:
-                print(f"[UPLOAD FAIL] @{username} -> {vid}: {up_err.strip()[:200]}")
+            try:
+                uploaded = await upload_directory_to_drive(session, item_dir, drive_folder, username)
+                if not uploaded:
+                    return None
+            except Exception as exc:
+                print(f"[UPLOAD FAIL] @{username} -> {vid}: {exc}")
                 return None
 
             print(f"[OK] @{username} -> {vid}")
@@ -273,6 +322,9 @@ async def sync_account(
 
 
 async def main() -> None:
+    if not GAS_URL:
+        raise SystemExit("[ERROR] GDRIVE_GAS_URL secret is not set!")
+
     config = load_config()
     accounts: list[str] = config.get("accounts") or []
     drive_folder: str = config.get("drive_folder") or "TikTokSync"
@@ -289,17 +341,18 @@ async def main() -> None:
             cookies_file = tmp_root / "cookies.txt"
             cookies_file.write_text(TIKTOK_COOKIES, encoding="utf-8")
 
-        history = await load_history(drive_folder, tmp_root)
-        sem = asyncio.Semaphore(max_concurrent)
-
         headers = {"User-Agent": "Mozilla/5.0"}
         async with aiohttp.ClientSession(headers=headers) as session:
+            history = await load_history(session, drive_folder)
+            sem = asyncio.Semaphore(max_concurrent)
+
             for username in accounts:
                 await sync_account(
                     sem, session, username, drive_folder, history, cookies_file, tmp_root
                 )
 
-        await save_history(drive_folder, tmp_root, history)
+            await save_history(session, drive_folder, history)
+
         print("\n=== Sync Complete ===")
 
 
