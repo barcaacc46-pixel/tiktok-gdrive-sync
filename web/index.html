@@ -244,7 +244,8 @@
     let activeRunId = null;
 
     function fmtNum(n) {
-      if (n === null || n === undefined) return "Lihat TikTok ↗";
+      if (n === null || n === undefined || n === "") return "-";
+      if (typeof n === "string") return n;
       return new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(n);
     }
 

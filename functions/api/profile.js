@@ -11,35 +11,44 @@ export async function onRequestGet(context) {
 
   let profile = null;
 
-  // 1. Try TikWM user info for full stats (followers, following, likes, videoCount)
+  // 1. Fetch TikTok OpenGraph meta tags (returns avatar, name, followers, following, likes)
   try {
-    const tikwmRes = await fetch(
-      `https://www.tikwm.com/api/user/info?unique_id=${encodeURIComponent(raw)}`,
-      { headers: { "User-Agent": "Mozilla/5.0" } }
-    );
-    if (tikwmRes.ok) {
-      const json = await tikwmRes.json();
-      const user = json?.data?.user;
-      const stats = json?.data?.stats;
-      if (user && stats) {
-        profile = {
-          ok: true,
-          username: user.uniqueId || raw,
-          author_name: user.nickname || raw,
-          author_url: `https://www.tiktok.com/@${user.uniqueId || raw}`,
-          avatar: user.avatarLarger || user.avatarMedium || "",
-          signature: user.signature || "",
-          verified: Boolean(user.verified),
-          followers: stats.followerCount ?? null,
-          following: stats.followingCount ?? null,
-          likes: stats.heartCount ?? stats.heart ?? null,
-          videos: stats.videoCount ?? null,
-        };
+    const ogRes = await fetch(`https://www.tiktok.com/@${encodeURIComponent(raw)}`, {
+      headers: { "User-Agent": "facebookexternalhit/1.1" },
+    });
+    if (ogRes.ok) {
+      const html = await ogRes.text();
+      const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i);
+      const imgMatch = html.match(/property="og:image"\s+content="([^"]+)"/i);
+      const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i);
+
+      if (descMatch) {
+        const desc = descMatch[1].replace(/&amp;/g, "&");
+        const fMatch = desc.match(/([\d.,]+[kKmMbB]?)\s+Followers/i);
+        const gMatch = desc.match(/([\d.,]+[kKmMbB]?)\s+Following/i);
+        const lMatch = desc.match(/([\d.,]+[kKmMbB]?)\s+Likes/i);
+        const rawTitle = titleMatch ? titleMatch[1].replace(/\s+on TikTok$/i, "") : raw;
+
+        if (fMatch || gMatch || lMatch) {
+          profile = {
+            ok: true,
+            username: raw,
+            author_name: rawTitle,
+            author_url: `https://www.tiktok.com/@${raw}`,
+            avatar: imgMatch ? imgMatch[1].replace(/&amp;/g, "&") : "",
+            signature: "",
+            verified: false,
+            followers: fMatch ? fMatch[1] : null,
+            following: gMatch ? gMatch[1] : null,
+            likes: lMatch ? lMatch[1] : null,
+            videos: null,
+          };
+        }
       }
     }
   } catch (_) {}
 
-  // 2. Fallback to official TikTok oEmbed if TikWM is rate-limited/challenged
+  // 2. Fallback to official TikTok oEmbed if OpenGraph didn't return stats
   if (!profile) {
     try {
       const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(`https://www.tiktok.com/@${raw}`)}`;
