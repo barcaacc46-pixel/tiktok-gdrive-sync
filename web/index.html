@@ -242,6 +242,8 @@
     let pendingProfile = null;
     let pollTimer = null;
     let activeRunId = null;
+    let driveCounts = {};
+    let driveTotals = {};
 
     function fmtNum(n) {
       if (n === null || n === undefined) return "Lihat TikTok ↗";
@@ -313,12 +315,17 @@
       }
       list.forEach((u) => {
         const clean = u.replace(/^@/, "");
+        const cnt = driveCounts[clean];
+        const tot = driveTotals[clean];
+        const countText = cnt !== undefined
+          ? (tot ? ` • ${cnt} / ${tot} video di Drive` : ` • ${cnt} video sudah di Drive`)
+          : "";
         const li = document.createElement("li");
         li.className = "item";
         li.innerHTML = `
           <div>
             <strong>@${clean}</strong>
-            <div class="meta">Dipantau 24/7 • Folder: ${configData.drive_folder}/${clean}</div>
+            <div class="meta">Dipantau 24/7 • Folder: ${configData.drive_folder}/${clean}${countText}</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <span class="badge ${configData.paused ? "badge-run" : "badge-ok"}">${configData.paused ? "Dijeda" : "Aktif"}</span>
@@ -488,53 +495,83 @@
       const ul = document.getElementById("runsList");
       const pWrap = document.getElementById("progressWrap");
       try {
-        const data = await ghFetch("/actions/runs?per_page=3");
-        ul.innerHTML = "";
-        const runs = data.workflow_runs || [];
-        activeRunId = null;
+        const [data, st] = await Promise.all([
+          ghFetch("/actions/runs?per_page=15"),
+          fetch("/api/status").then((r) => r.json()).catch(() => ({ ok: false }))
+        ]);
 
-        if (configData.paused) {
-          pWrap.style.display = "block";
-          document.getElementById("progressText").textContent = "⏸ Status: Sedang Dijeda";
-          document.getElementById("progressEta").textContent = "Progress tersimpan aman. Klik '▶ Sync / Lanjutkan' di atas untuk melanjutkan.";
-          document.getElementById("progressBar").style.width = "0%";
-          return;
+        if (st && st.ok) {
+          driveCounts = st.counts || {};
+          driveTotals = st.totals || {};
+          renderAccounts();
         }
 
-        if (runs.length === 0) {
-          pWrap.style.display = "block";
+        ul.innerHTML = "";
+        const runs = data.workflow_runs || [];
+        const activeRun = runs.find((x) => x.status === "in_progress" || x.status === "queued");
+        activeRunId = activeRun ? activeRun.id : null;
+
+        // Build summary of downloaded counts across monitored accounts
+        const accList = (configData.accounts || []).map((u) => u.replace(/^@/, ""));
+        let sumDone = 0;
+        let sumTot = 0;
+        let allHaveTot = accList.length > 0;
+        accList.forEach((u) => {
+          sumDone += driveCounts[u] || 0;
+          if (driveTotals[u]) sumTot += driveTotals[u];
+          else allHaveTot = false;
+        });
+        const countSummary = accList.length === 1
+          ? `@${accList[0]}: ${sumDone}${allHaveTot ? ` / ${sumTot}` : ""} video tersimpan di Drive`
+          : `${sumDone}${allHaveTot ? ` / ${sumTot}` : ""} total video tersimpan di Drive`;
+
+        pWrap.style.display = "block";
+
+        // IMPORTANT: Check activeRun BEFORE configData.paused or runs[0], so a still-running job is ALWAYS shown!
+        if (activeRun) {
+          const elapsedSec = Math.max(1, Math.floor((Date.now() - new Date(activeRun.created_at).getTime()) / 1000));
+          const mins = Math.floor(elapsedSec / 60);
+          const secs = elapsedSec % 60;
+          const ratePerMin = sumDone > 0 && elapsedSec > 30 ? (sumDone / (elapsedSec / 60)).toFixed(1) : null;
+          let etaStr = "";
+          let pct = Math.min(95, 15 + (elapsedSec % 80));
+          if (allHaveTot && sumTot > sumDone && sumDone > 0) {
+            pct = Math.min(99, Math.round((sumDone / sumTot) * 100));
+            const rem = sumTot - sumDone;
+            const ratePerSec = sumDone / elapsedSec;
+            const etaMin = ratePerSec > 0 ? Math.ceil((rem / ratePerSec) / 60) : null;
+            if (etaMin) etaStr = ` • Estimasi ~${etaMin} menit lagi`;
+          } else if (ratePerMin) {
+            etaStr = ` • update tiap 25 video`;
+          }
+
+          document.getElementById("progressText").textContent = `⏳ Sedang Mendownload (${countSummary})`;
+          document.getElementById("progressEta").innerHTML = `Berjalan ${mins}m ${secs}d${etaStr} • <a href="${activeRun.html_url}" target="_blank" rel="noopener">Lihat Log Live ↗</a>`;
+          document.getElementById("progressBar").style.width = `${pct}%`;
+        } else if (configData.paused) {
+          document.getElementById("progressText").textContent = `⏸ Sedang Dijeda (${countSummary})`;
+          document.getElementById("progressEta").textContent = "Progress aman & tidak akan mengulang dari awal. Klik '▶ Sync / Lanjutkan' di atas untuk lanjut.";
+          document.getElementById("progressBar").style.width = allHaveTot && sumTot > 0 ? `${Math.round((sumDone / sumTot) * 100)}%` : "0%";
+        } else if (runs.length === 0) {
           document.getElementById("progressText").textContent = "⏳ Menunggu Sync Pertama";
           document.getElementById("progressEta").textContent = "Klik '▶ Sync / Lanjutkan' atau tunggu jadwal otomatis tiap 15 menit.";
           document.getElementById("progressBar").style.width = "0%";
-          return;
-        }
-
-        const r = runs[0];
-        const isRunning = r.status === "in_progress" || r.status === "queued";
-        if (isRunning) activeRunId = r.id;
-
-        pWrap.style.display = "block";
-        const time = new Date(r.created_at).toLocaleString("id-ID");
-
-        if (isRunning) {
-          const elapsedSec = Math.max(1, Math.floor((Date.now() - new Date(r.created_at).getTime()) / 1000));
-          const mins = Math.floor(elapsedSec / 60);
-          const secs = elapsedSec % 60;
-          document.getElementById("progressText").textContent = "⏳ Sedang Mendownload (30 Paralel)...";
-          document.getElementById("progressEta").innerHTML = `Berjalan ${mins}m ${secs}d • <a href="${r.html_url}" target="_blank" rel="noopener">Lihat Progress X/Total di Log ↗</a>`;
-          document.getElementById("progressBar").style.width = `${Math.min(95, 15 + (elapsedSec % 80))}%`;
-        } else if (r.conclusion === "success") {
-          document.getElementById("progressText").textContent = "✅ Selesai Semua! Mode Pantau Aktif (24/7)";
-          document.getElementById("progressEta").innerHTML = `Terakhir dicek ${time} • Menunggu upload baru (otomatis tiap 15 menit) • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
-          document.getElementById("progressBar").style.width = "100%";
         } else {
-          document.getElementById("progressText").textContent = "⏹ Proses Dihentikan / Dibatalkan";
-          document.getElementById("progressEta").innerHTML = `Pada ${time} • Klik '▶ Sync / Lanjutkan' untuk melanjutkan • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
-          document.getElementById("progressBar").style.width = "0%";
+          const r = runs[0];
+          const time = new Date(r.created_at).toLocaleString("id-ID");
+          if (r.conclusion === "success") {
+            document.getElementById("progressText").textContent = `✅ Selesai Semua! (${countSummary}) — Mode Pantau 24/7 Aktif`;
+            document.getElementById("progressEta").innerHTML = `Terakhir cek ${time} • Otomatis cek video/foto/story baru tiap 15 menit • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
+            document.getElementById("progressBar").style.width = "100%";
+          } else {
+            document.getElementById("progressText").textContent = `⏹ Dihentikan (${countSummary})`;
+            document.getElementById("progressEta").innerHTML = `Pada ${time} • Klik '▶ Sync / Lanjutkan' untuk melanjutkan sisanya • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
+            document.getElementById("progressBar").style.width = allHaveTot && sumTot > 0 ? `${Math.round((sumDone / sumTot) * 100)}%` : "0%";
+          }
         }
 
         clearTimeout(pollTimer);
-        if (isRunning) {
+        if (activeRun) {
           pollTimer = setTimeout(loadRuns, 10000);
         }
       } catch (e) {

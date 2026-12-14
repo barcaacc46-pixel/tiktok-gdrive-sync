@@ -348,6 +348,11 @@ async def sync_account(
         return
 
     seen = set(history.get(clean_user, []))
+    totals_map = history.get("__totals__")
+    if not isinstance(totals_map, dict):
+        totals_map = {}
+    totals_map[clean_user] = len(posts)
+    history["__totals__"] = totals_map
     pending = [p for p in posts if p["id"] not in seen]
     total_pending = len(pending)
     print(f"[INFO] @{clean_user}: {len(posts)} total found, {total_pending} new to download.")
