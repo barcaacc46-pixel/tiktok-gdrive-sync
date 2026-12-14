@@ -440,11 +440,16 @@
       try {
         configData.paused = true;
         await saveConfig("Pause sync");
-        if (activeRunId) {
-          await ghFetch(`/actions/runs/${activeRunId}/cancel`, { method: "POST" }).catch(() => {});
+        const runsRes = await ghFetch("/actions/runs?per_page=5").catch(() => ({ workflow_runs: [] }));
+        const active = (runsRes.workflow_runs || []).filter(
+          (r) => r.status === "in_progress" || r.status === "queued"
+        );
+        for (const r of active) {
+          await ghFetch(`/actions/runs/${r.id}/cancel`, { method: "POST" }).catch(() => {});
+          await ghFetch(`/actions/runs/${r.id}/force-cancel`, { method: "POST" }).catch(() => {});
         }
         setStatus("listStatus", "Sync dijeda! Progress yang sudah ter-upload tersimpan aman & tidak akan diulang.");
-        setTimeout(loadRuns, 2000);
+        setTimeout(loadRuns, 3000);
       } catch (e) {
         setStatus("listStatus", `Gagal menjeda: ${e.message}`);
       } finally {
@@ -505,7 +510,9 @@
             const mins = Math.floor(elapsedSec / 60);
             const secs = elapsedSec % 60;
             pWrap.style.display = "block";
-            document.getElementById("progressText").textContent = `Run #${r.run_number} sedang berjalan (30 paralel)...`;
+            document.getElementById("progressText").textContent = configData.paused
+              ? `⏸ Run #${r.run_number} sedang dihentikan (dijeda)...`
+              : `Run #${r.run_number} sedang berjalan (30 paralel)...`;
             document.getElementById("progressEta").textContent = `Berjalan: ${mins}m ${secs}d • Klik Log ↗ untuk detail X/Total video`;
             document.getElementById("progressBar").style.width = `${Math.min(95, 15 + (elapsedSec % 80))}%`;
           } else if (idx === 0 && !isRunning) {
