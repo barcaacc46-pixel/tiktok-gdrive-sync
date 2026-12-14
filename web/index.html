@@ -488,58 +488,53 @@
       const ul = document.getElementById("runsList");
       const pWrap = document.getElementById("progressWrap");
       try {
-        const data = await ghFetch("/actions/runs?per_page=5");
+        const data = await ghFetch("/actions/runs?per_page=3");
         ul.innerHTML = "";
         const runs = data.workflow_runs || [];
-        if (runs.length === 0) {
-          pWrap.style.display = "none";
-          ul.innerHTML = `<li class="item"><span class="meta">Belum ada riwayat sync.</span></li>`;
-          return;
-        }
-        let hasActive = false;
         activeRunId = null;
 
-        runs.forEach((r, idx) => {
-          const isRunning = r.status === "in_progress" || r.status === "queued";
-          if (isRunning) {
-            hasActive = true;
-            if (!activeRunId) activeRunId = r.id;
-          }
-          if (idx === 0 && isRunning) {
-            const elapsedSec = Math.max(1, Math.floor((Date.now() - new Date(r.created_at).getTime()) / 1000));
-            const mins = Math.floor(elapsedSec / 60);
-            const secs = elapsedSec % 60;
-            pWrap.style.display = "block";
-            document.getElementById("progressText").textContent = configData.paused
-              ? `⏸ Run #${r.run_number} sedang dihentikan (dijeda)...`
-              : `Run #${r.run_number} sedang berjalan (30 paralel)...`;
-            document.getElementById("progressEta").textContent = `Berjalan: ${mins}m ${secs}d • Klik Log ↗ untuk detail X/Total video`;
-            document.getElementById("progressBar").style.width = `${Math.min(95, 15 + (elapsedSec % 80))}%`;
-          } else if (idx === 0 && !isRunning) {
-            pWrap.style.display = "none";
-          }
+        if (configData.paused) {
+          pWrap.style.display = "block";
+          document.getElementById("progressText").textContent = "⏸ Status: Sedang Dijeda";
+          document.getElementById("progressEta").textContent = "Progress tersimpan aman. Klik '▶ Sync / Lanjutkan' di atas untuk melanjutkan.";
+          document.getElementById("progressBar").style.width = "0%";
+          return;
+        }
 
-          const isOk = r.conclusion === "success";
-          const isFail = r.conclusion === "failure" || r.conclusion === "cancelled";
-          const badgeClass = isOk ? "badge-ok" : isFail ? "badge-fail" : "badge-run";
-          const label = r.conclusion || r.status;
-          const time = new Date(r.created_at).toLocaleString("id-ID");
-          const li = document.createElement("li");
-          li.className = "item";
-          li.innerHTML = `
-            <div>
-              <strong>#${r.run_number}</strong> <span class="meta">• ${r.event} • ${time}</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:10px;">
-              <span class="badge ${badgeClass}">${label}</span>
-              <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>
-            </div>
-          `;
-          ul.appendChild(li);
-        });
+        if (runs.length === 0) {
+          pWrap.style.display = "block";
+          document.getElementById("progressText").textContent = "⏳ Menunggu Sync Pertama";
+          document.getElementById("progressEta").textContent = "Klik '▶ Sync / Lanjutkan' atau tunggu jadwal otomatis tiap 15 menit.";
+          document.getElementById("progressBar").style.width = "0%";
+          return;
+        }
+
+        const r = runs[0];
+        const isRunning = r.status === "in_progress" || r.status === "queued";
+        if (isRunning) activeRunId = r.id;
+
+        pWrap.style.display = "block";
+        const time = new Date(r.created_at).toLocaleString("id-ID");
+
+        if (isRunning) {
+          const elapsedSec = Math.max(1, Math.floor((Date.now() - new Date(r.created_at).getTime()) / 1000));
+          const mins = Math.floor(elapsedSec / 60);
+          const secs = elapsedSec % 60;
+          document.getElementById("progressText").textContent = "⏳ Sedang Mendownload (30 Paralel)...";
+          document.getElementById("progressEta").innerHTML = `Berjalan ${mins}m ${secs}d • <a href="${r.html_url}" target="_blank" rel="noopener">Lihat Progress X/Total di Log ↗</a>`;
+          document.getElementById("progressBar").style.width = `${Math.min(95, 15 + (elapsedSec % 80))}%`;
+        } else if (r.conclusion === "success") {
+          document.getElementById("progressText").textContent = "✅ Selesai Semua! Mode Pantau Aktif (24/7)";
+          document.getElementById("progressEta").innerHTML = `Terakhir dicek ${time} • Menunggu upload baru (otomatis tiap 15 menit) • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
+          document.getElementById("progressBar").style.width = "100%";
+        } else {
+          document.getElementById("progressText").textContent = "⏹ Proses Dihentikan / Dibatalkan";
+          document.getElementById("progressEta").innerHTML = `Pada ${time} • Klik '▶ Sync / Lanjutkan' untuk melanjutkan • <a href="${r.html_url}" target="_blank" rel="noopener">Log ↗</a>`;
+          document.getElementById("progressBar").style.width = "0%";
+        }
 
         clearTimeout(pollTimer);
-        if (hasActive) {
+        if (isRunning) {
           pollTimer = setTimeout(loadRuns, 10000);
         }
       } catch (e) {
