@@ -8,6 +8,7 @@
     :root {
       --bg: #0b0f19;
       --card: #131a2a;
+      --card-inner: #0d1322;
       --border: #232d45;
       --text: #e2e8f0;
       --muted: #94a3b8;
@@ -25,17 +26,17 @@
       min-height: 100vh;
       padding: 24px 16px;
     }
-    .container { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .container { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
     header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
     h1 { font-size: 1.5rem; font-weight: 700; }
     .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
       padding: 20px;
     }
-    .card h2 { font-size: 1.05rem; margin-bottom: 14px; }
+    .card h2 { font-size: 1.05rem; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; }
     input {
       flex: 1;
@@ -43,7 +44,7 @@
       padding: 10px 12px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: #0d1322;
+      background: var(--card-inner);
       color: var(--text);
       font-size: 0.95rem;
     }
@@ -57,7 +58,7 @@
       font-weight: 600;
       cursor: pointer;
       font-size: 0.92rem;
-      transition: background 0.15s;
+      transition: background 0.15s, opacity 0.15s;
     }
     button:hover { background: var(--primary-hover); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -73,9 +74,35 @@
       justify-content: space-between;
       align-items: center;
       padding: 12px 14px;
-      background: #0d1322;
+      background: var(--card-inner);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
+      gap: 10px;
+    }
+    .preview-box {
+      margin-top: 16px;
+      padding: 16px;
+      background: var(--card-inner);
+      border: 1px solid var(--primary);
+      border-radius: 12px;
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .preview-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .preview-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .embed-wrap {
+      background: #fff;
+      border-radius: 10px;
+      padding: 8px;
+      overflow: hidden;
+      min-height: 120px;
     }
     .badge {
       padding: 3px 9px;
@@ -98,7 +125,7 @@
     <header>
       <div>
         <h1>TikTok → Google Drive Sync</h1>
-        <p class="subtitle">Pantau otomatis 24/7 • Download 10 paralel • Anti-duplikasi</p>
+        <p class="subtitle">Cek profil dulu • Download 10 paralel • Pantau otomatis 24/7</p>
       </div>
       <button id="syncBtn" class="btn-success" onclick="triggerSync()">▶ Sync Sekarang</button>
     </header>
@@ -106,21 +133,39 @@
     <section class="card">
       <h2>1. Koneksi GitHub</h2>
       <div class="row">
-        <input id="repoInput" type="text" placeholder="username/nama-repo (cth: budi/tiktok-gdrive-sync)" />
-        <input id="tokenInput" type="password" placeholder="GitHub Personal Access Token (ghp_...)" />
+        <input id="repoInput" type="text" placeholder="username/nama-repo" />
+        <input id="tokenInput" type="password" placeholder="GitHub Token (ghp_... / gho_...)" />
         <button onclick="saveCredentials()">Simpan & Hubungkan</button>
       </div>
       <p id="connStatus" class="status-msg"></p>
     </section>
 
     <section class="card">
-      <h2>2. Daftar Akun TikTok yang Dipantau</h2>
+      <h2>2. Tambah & Cek Profil TikTok</h2>
       <div class="row">
-        <input id="userInput" type="text" placeholder="Masukkan username TikTok (cth: @khaby.lame)" onkeydown="if(event.key==='Enter') addAccount()" />
-        <button onclick="addAccount()">+ Tambah Akun</button>
+        <input id="userInput" type="text" placeholder="Masukkan username TikTok (cth: @khaby.lame)" onkeydown="if(event.key==='Enter') checkProfile()" />
+        <button id="checkBtn" onclick="checkProfile()">🔍 Cek Profil</button>
       </div>
-      <ul id="accountList"></ul>
       <p id="listStatus" class="status-msg"></p>
+
+      <div id="previewBox" class="preview-box">
+        <div class="preview-header">
+          <div>
+            <strong id="previewName" style="font-size:1.08rem;"></strong>
+            <div class="meta">
+              <span id="previewUser"></span> • <a id="previewLink" href="#" target="_blank" rel="noopener">Buka di TikTok ↗</a>
+            </div>
+          </div>
+          <div class="preview-actions">
+            <button id="confirmAddBtn" class="btn-success" onclick="confirmAddAccount()">✓ Benar, Download & Pantau Terus</button>
+            <button class="btn-ghost" onclick="cancelPreview()">Batal</button>
+          </div>
+        </div>
+        <div id="embedContainer" class="embed-wrap"></div>
+      </div>
+
+      <h2 style="margin-top:20px;">Daftar Akun yang Dipantau</h2>
+      <ul id="accountList"></ul>
     </section>
 
     <section class="card">
@@ -135,6 +180,8 @@
   <script>
     let configData = { drive_folder: "TikTokSync", max_concurrent_downloads: 10, accounts: [] };
     let fileSha = null;
+    let pendingProfile = null;
+    let pollTimer = null;
 
     function getCreds() {
       return {
@@ -195,25 +242,108 @@
       ul.innerHTML = "";
       const list = configData.accounts || [];
       if (list.length === 0) {
-        ul.innerHTML = `<li class="item"><span class="meta">Belum ada akun. Tambahkan username TikTok di atas.</span></li>`;
+        ul.innerHTML = `<li class="item"><span class="meta">Belum ada akun. Cek profil TikTok di atas lalu tambahkan.</span></li>`;
         return;
       }
       list.forEach((u) => {
+        const clean = u.replace(/^@/, "");
         const li = document.createElement("li");
         li.className = "item";
         li.innerHTML = `
           <div>
-            <strong>@${u.replace(/^@/, "")}</strong>
-            <div class="meta">Folder: ${configData.drive_folder}/${u.replace(/^@/, "")}</div>
+            <strong>@${clean}</strong>
+            <div class="meta">Dipantau 24/7 • Folder: ${configData.drive_folder}/${clean}</div>
           </div>
-          <button class="btn-danger" onclick="removeAccount('${u}')">Hapus</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge badge-ok">Aktif</span>
+            <button class="btn-danger" onclick="removeAccount('${clean}')">Hapus</button>
+          </div>
         `;
         ul.appendChild(li);
       });
     }
 
+    async function checkProfile() {
+      const input = document.getElementById("userInput");
+      const raw = input.value.trim().replace(/^@/, "");
+      if (!raw) return setStatus("listStatus", "Ketik username TikTok dulu.");
+
+      const btn = document.getElementById("checkBtn");
+      btn.disabled = true;
+      btn.textContent = "Mengecek...";
+      setStatus("listStatus", `Mengecek profil @${raw} di TikTok...`);
+      cancelPreview();
+
+      try {
+        const res = await fetch(`/api/profile?username=${encodeURIComponent(raw)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Profil tidak ditemukan.");
+        }
+
+        pendingProfile = data;
+        document.getElementById("previewName").textContent = data.author_name;
+        document.getElementById("previewUser").textContent = `@${data.username}`;
+        document.getElementById("previewLink").href = data.author_url;
+
+        const embedWrap = document.getElementById("embedContainer");
+        embedWrap.innerHTML = data.html.replace(/<script[^>]*><\/script>/gi, "");
+
+        const oldScript = document.getElementById("tiktok-embed-js");
+        if (oldScript) oldScript.remove();
+        const s = document.createElement("script");
+        s.id = "tiktok-embed-js";
+        s.src = "https://www.tiktok.com/embed.js";
+        s.async = true;
+        document.body.appendChild(s);
+
+        document.getElementById("previewBox").style.display = "flex";
+        setStatus("listStatus", "Profil ditemukan! Periksa kartu di bawah lalu klik Download & Pantau.");
+      } catch (e) {
+        setStatus("listStatus", `Gagal: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 Cek Profil";
+      }
+    }
+
+    function cancelPreview() {
+      pendingProfile = null;
+      document.getElementById("previewBox").style.display = "none";
+      document.getElementById("embedContainer").innerHTML = "";
+    }
+
+    async function confirmAddAccount() {
+      if (!pendingProfile) return;
+      const username = pendingProfile.username.replace(/^@/, "");
+      configData.accounts = configData.accounts || [];
+
+      if (configData.accounts.includes(username)) {
+        cancelPreview();
+        return setStatus("listStatus", `@${username} sudah ada di daftar pantauan.`);
+      }
+
+      const btn = document.getElementById("confirmAddBtn");
+      btn.disabled = true;
+      btn.textContent = "Menyimpan & Memicu Download...";
+
+      configData.accounts.push(username);
+      try {
+        await saveConfig(`Add TikTok @${username}`);
+        document.getElementById("userInput").value = "";
+        cancelPreview();
+        await triggerSync(true);
+        setStatus("listStatus", `@${username} ditambahkan & sedang didownload sekarang ke Google Drive!`);
+      } catch (e) {
+        configData.accounts = configData.accounts.filter((u) => u !== username);
+        setStatus("listStatus", `Gagal menyimpan: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "✓ Benar, Download & Pantau Terus";
+      }
+    }
+
     async function saveConfig(msg) {
-      setStatus("listStatus", "Menyimpan perubahan ke GitHub...");
       const contentStr = JSON.stringify(configData, null, 2) + "\n";
       const encoded = btoa(unescape(encodeURIComponent(contentStr)));
       const res = await ghFetch("/contents/accounts.json", {
@@ -226,31 +356,14 @@
       });
       fileSha = res.content.sha;
       renderAccounts();
-      setStatus("listStatus", "Tersimpan!");
-    }
-
-    async function addAccount() {
-      const input = document.getElementById("userInput");
-      const raw = input.value.trim().replace(/^@/, "");
-      if (!raw) return;
-      configData.accounts = configData.accounts || [];
-      if (configData.accounts.includes(raw)) {
-        return setStatus("listStatus", `@${raw} sudah ada di daftar.`);
-      }
-      configData.accounts.push(raw);
-      input.value = "";
-      try {
-        await saveConfig(`Add TikTok @${raw}`);
-        await triggerSync(true);
-      } catch (e) {
-        setStatus("listStatus", `Gagal menyimpan: ${e.message}`);
-      }
     }
 
     async function removeAccount(username) {
       configData.accounts = (configData.accounts || []).filter((u) => u !== username);
+      setStatus("listStatus", `Menghapus @${username}...`);
       try {
         await saveConfig(`Remove TikTok @${username}`);
+        setStatus("listStatus", `@${username} dihapus dari daftar pantauan.`);
       } catch (e) {
         setStatus("listStatus", `Gagal menghapus: ${e.message}`);
       }
@@ -264,10 +377,10 @@
           method: "POST",
           body: JSON.stringify({ ref: "main" })
         });
-        if (!silent) setStatus("listStatus", "Sync dipicu! Tunggu beberapa detik lalu refresh status.");
-        setTimeout(loadRuns, 3000);
+        if (!silent) setStatus("listStatus", "Sync dipicu! Status mesin akan diperbarui otomatis.");
+        setTimeout(loadRuns, 2500);
       } catch (e) {
-        setStatus("listStatus", `Gagal memicu sync (pastikan branch bernama 'main'): ${e.message}`);
+        setStatus("listStatus", `Gagal memicu sync: ${e.message}`);
       } finally {
         btn.disabled = false;
       }
@@ -285,7 +398,9 @@
           ul.innerHTML = `<li class="item"><span class="meta">Belum ada riwayat sync.</span></li>`;
           return;
         }
+        let hasActive = false;
         runs.forEach((r) => {
+          if (r.status === "in_progress" || r.status === "queued") hasActive = true;
           const isOk = r.conclusion === "success";
           const isFail = r.conclusion === "failure" || r.conclusion === "cancelled";
           const badgeClass = isOk ? "badge-ok" : isFail ? "badge-fail" : "badge-run";
@@ -304,6 +419,11 @@
           `;
           ul.appendChild(li);
         });
+
+        clearTimeout(pollTimer);
+        if (hasActive) {
+          pollTimer = setTimeout(loadRuns, 15000);
+        }
       } catch (e) {
         ul.innerHTML = `<li class="item"><span class="meta">Gagal memuat status: ${e.message}</span></li>`;
       }
