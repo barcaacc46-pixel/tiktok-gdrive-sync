@@ -50,18 +50,34 @@ def load_config() -> dict[str, Any]:
         return json.load(f)
 
 
-async def gas_post(session: aiohttp.ClientSession, payload: dict[str, Any]) -> dict[str, Any]:
-    """Send a JSON request to the Google Apps Script Web App."""
+async def gas_post(
+    session: aiohttp.ClientSession,
+    payload: dict[str, Any],
+    upload_sem: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    """Send a JSON request to the Google Apps Script Web App with retry."""
     body = {"secret": GAS_SECRET, **payload}
-    async with session.post(GAS_URL, json=body, timeout=180) as resp:
-        text = await resp.text()
+    last_err: Exception | None = None
+
+    for attempt in range(4):
         try:
+            if upload_sem:
+                async with upload_sem:
+                    async with session.post(GAS_URL, json=body, timeout=180) as resp:
+                        text = await resp.text()
+            else:
+                async with session.post(GAS_URL, json=body, timeout=180) as resp:
+                    text = await resp.text()
+
             data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Invalid GAS response ({resp.status}): {text[:200]}") from exc
-        if not data.get("ok"):
-            raise RuntimeError(data.get("error") or f"GAS error: {text[:200]}")
-        return data
+            if not data.get("ok"):
+                raise RuntimeError(data.get("error") or f"GAS error: {text[:200]}")
+            return data
+        except Exception as exc:
+            last_err = exc
+            await asyncio.sleep(2 * (attempt + 1))
+
+    raise RuntimeError(f"GAS failed after retries: {last_err}")
 
 
 async def load_history(session: aiohttp.ClientSession, drive_folder: str) -> dict[str, list[str]]:
@@ -90,6 +106,7 @@ async def save_history(
 
 async def upload_directory_to_drive(
     session: aiohttp.ClientSession,
+    upload_sem: asyncio.Semaphore,
     item_dir: Path,
     drive_folder: str,
     username: str,
@@ -100,6 +117,9 @@ async def upload_directory_to_drive(
         return False
 
     for file_path in files:
+        if file_path.stat().st_size > 36 * 1024 * 1024:
+            print(f"[SKIP] {file_path.name} > 36MB (Apps Script limit)")
+            continue
         rel = file_path.relative_to(item_dir)
         subfolder = rel.parent.as_posix() if rel.parent != Path(".") else ""
         mime_type, _ = mimetypes.guess_type(file_path.name)
@@ -116,6 +136,7 @@ async def upload_directory_to_drive(
                 "mime_type": mime_type or "application/octet-stream",
                 "data": encoded,
             },
+            upload_sem=upload_sem,
         )
     return True
 
@@ -230,6 +251,7 @@ async def download_slide_or_fallback(
 
 async def process_post(
     sem: asyncio.Semaphore,
+    upload_sem: asyncio.Semaphore,
     session: aiohttp.ClientSession,
     username: str,
     post: dict[str, str],
@@ -266,7 +288,9 @@ async def process_post(
                     return None
 
             try:
-                uploaded = await upload_directory_to_drive(session, item_dir, drive_folder, username)
+                uploaded = await upload_directory_to_drive(
+                    session, upload_sem, item_dir, drive_folder, username
+                )
                 if not uploaded:
                     return None
             except Exception as exc:
@@ -281,6 +305,7 @@ async def process_post(
 
 async def sync_account(
     sem: asyncio.Semaphore,
+    upload_sem: asyncio.Semaphore,
     session: aiohttp.ClientSession,
     username: str,
     drive_folder: str,
@@ -310,7 +335,9 @@ async def sync_account(
         return
 
     tasks = [
-        process_post(sem, session, clean_user, post, drive_folder, cookies_file, tmp_root)
+        process_post(
+            sem, upload_sem, session, clean_user, post, drive_folder, cookies_file, tmp_root
+        )
         for post in pending
     ]
     results = await asyncio.gather(*tasks)
@@ -345,10 +372,11 @@ async def main() -> None:
         async with aiohttp.ClientSession(headers=headers) as session:
             history = await load_history(session, drive_folder)
             sem = asyncio.Semaphore(max_concurrent)
+            upload_sem = asyncio.Semaphore(2)
 
             for username in accounts:
                 await sync_account(
-                    sem, session, username, drive_folder, history, cookies_file, tmp_root
+                    sem, upload_sem, session, username, drive_folder, history, cookies_file, tmp_root
                 )
 
             await save_history(session, drive_folder, history)
