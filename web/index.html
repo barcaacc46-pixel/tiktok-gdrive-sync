@@ -159,88 +159,6 @@
     a { color: var(--primary); text-decoration: none; }
     a:hover { text-decoration: underline; }
     .meta { font-size: 0.82rem; color: var(--muted); }
-    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
-    .tab-btn { background: var(--card); border: 1px solid var(--border); color: var(--muted); }
-    .tab-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-    .gallery-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
-      gap: 12px;
-      margin-top: 14px;
-    }
-    .media-card {
-      background: var(--card-inner);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      overflow: hidden;
-      cursor: pointer;
-      transition: transform 0.12s, border-color 0.12s;
-      display: flex;
-      flex-direction: column;
-    }
-    .media-card:hover { transform: translateY(-2px); border-color: var(--primary); }
-    .media-thumb {
-      width: 100%;
-      aspect-ratio: 9 / 14;
-      background: #070a12;
-      position: relative;
-      overflow: hidden;
-    }
-    .media-thumb img { width: 100%; height: 100%; object-fit: cover; }
-    .media-type {
-      position: absolute;
-      top: 8px;
-      left: 8px;
-      padding: 2px 7px;
-      border-radius: 6px;
-      font-size: 0.7rem;
-      font-weight: 700;
-      background: rgba(11, 15, 25, 0.82);
-      color: #fff;
-    }
-    .media-info { padding: 8px 10px; font-size: 0.76rem; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.78);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      z-index: 999;
-    }
-    .modal-box {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      width: 100%;
-      max-width: 720px;
-      max-height: 90vh;
-      overflow-y: auto;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    select {
-      padding: 8px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--card-inner);
-      color: var(--text);
-      font-size: 0.9rem;
-    }
-    .acc-pill {
-      padding: 8px 14px;
-      border-radius: 999px;
-      background: var(--card-inner);
-      border: 1px solid var(--border);
-      color: var(--text);
-      cursor: pointer;
-      font-size: 0.9rem;
-      font-weight: 600;
-    }
-    .acc-pill.active { background: var(--primary); border-color: var(--primary); }
   </style>
 </head>
 <body>
@@ -255,13 +173,6 @@
         <button id="syncBtn" class="btn-success" onclick="resumeOrSync()">▶ Sync / Lanjutkan</button>
       </div>
     </header>
-
-    <div class="tabs">
-      <button id="tabControlBtn" class="tab-btn active" onclick="switchTab('control')">⚙️ Kontrol &amp; Pantau</button>
-      <button id="tabGalleryBtn" class="tab-btn" onclick="switchTab('gallery')">🎬 Galeri Google Drive</button>
-    </div>
-
-    <div id="controlView" style="display:flex;flex-direction:column;gap:20px;">
 
     <section class="card">
       <h2>1. Koneksi GitHub</h2>
@@ -322,62 +233,6 @@
       </div>
       <ul id="runsList"></ul>
     </section>
-    </div>
-
-    <div id="galleryView" style="display:none;flex-direction:column;gap:20px;">
-      <section class="card">
-        <h2>Koneksi Galeri Google Drive (Apps Script)</h2>
-        <div class="row">
-          <input id="gasUrlInput" type="text" placeholder="Paste URL Web App Apps Script (https://script.google.com/macros/s/.../exec)" />
-          <button onclick="saveGasUrl()">Simpan &amp; Muat Akun</button>
-        </div>
-        <p id="gasStatus" class="status-msg"></p>
-      </section>
-
-      <section class="card">
-        <h2>Pilih Akun di Google Drive</h2>
-        <div id="driveAccounts" class="row"></div>
-      </section>
-
-      <section id="mediaSection" class="card" style="display:none;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <h2 id="galleryTitle" style="margin:0;">Media</h2>
-          <div class="row" style="align-items:center;">
-            <select id="filterType" onchange="renderGallery()">
-              <option value="all">Semua Tipe</option>
-              <option value="video">Video Saja</option>
-              <option value="photo">Foto Slide Saja</option>
-              <option value="story">Story Saja</option>
-            </select>
-            <select id="sortOrder" onchange="renderGallery()">
-              <option value="drive_desc">Terbaru Masuk Drive</option>
-              <option value="drive_asc">Terlama Masuk Drive</option>
-              <option value="tt_desc">Terbaru Upload TikTok</option>
-              <option value="tt_asc">Terlama Upload TikTok</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="stats-grid" style="margin-top:14px;">
-          <div class="stat-box"><div id="totVideo" class="stat-val">0</div><div class="stat-lbl">Total Video</div></div>
-          <div class="stat-box"><div id="totPhoto" class="stat-val">0</div><div class="stat-lbl">Total Foto</div></div>
-          <div class="stat-box"><div id="totStory" class="stat-val">0</div><div class="stat-lbl">Total Story</div></div>
-          <div class="stat-box"><div id="totAll" class="stat-val">0</div><div class="stat-lbl">Total Semua</div></div>
-        </div>
-
-        <div id="galleryGrid" class="gallery-grid"></div>
-      </section>
-    </div>
-  </div>
-
-  <div id="mediaModal" class="modal-backdrop" onclick="if(event.target===this) closeModal()">
-    <div class="modal-box">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-        <strong id="modalTitle">Preview</strong>
-        <button class="btn-ghost" onclick="closeModal()" style="padding:6px 12px;">✕ Tutup</button>
-      </div>
-      <div id="modalBody"></div>
-    </div>
   </div>
 
   <script>
@@ -389,8 +244,7 @@
     let activeRunId = null;
 
     function fmtNum(n) {
-      if (n === null || n === undefined || n === "") return "-";
-      if (typeof n === "string") return n;
+      if (n === null || n === undefined) return "Lihat TikTok ↗";
       return new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 }).format(n);
     }
 
@@ -704,181 +558,6 @@
     }
 
     loadAll();
-
-    // === GALLERY & DRIVE PREVIEW ===
-    let galleryItems = [];
-    let selectedDriveAccount = "";
-
-    function switchTab(tab) {
-      const isCtrl = tab === "control";
-      document.getElementById("controlView").style.display = isCtrl ? "flex" : "none";
-      document.getElementById("galleryView").style.display = isCtrl ? "none" : "flex";
-      document.getElementById("tabControlBtn").classList.toggle("active", isCtrl);
-      document.getElementById("tabGalleryBtn").classList.toggle("active", !isCtrl);
-      if (!isCtrl) {
-        const savedGas = localStorage.getItem("tt_gas_url") || "";
-        document.getElementById("gasUrlInput").value = savedGas;
-        if (savedGas) loadDriveAccounts();
-      }
-    }
-
-    function saveGasUrl() {
-      const url = document.getElementById("gasUrlInput").value.trim();
-      if (!url.startsWith("https://script.google.com/")) {
-        return setStatus("gasStatus", "URL Apps Script tidak valid.");
-      }
-      localStorage.setItem("tt_gas_url", url);
-      loadDriveAccounts();
-    }
-
-    async function callGalleryApi(action, username = "") {
-      const gasUrl = localStorage.getItem("tt_gas_url") || "";
-      const res = await fetch("/api/gallery", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          gasUrl,
-          action,
-          username,
-          drive_folder: configData.drive_folder || "TikTokSync"
-        })
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || "Gagal memuat dari Drive");
-      return data;
-    }
-
-    async function loadDriveAccounts() {
-      setStatus("gasStatus", "Memuat daftar akun dari Google Drive...");
-      const wrap = document.getElementById("driveAccounts");
-      wrap.innerHTML = "";
-      try {
-        const data = await callGalleryApi("list_accounts");
-        const list = data.accounts || [];
-        if (list.length === 0) {
-          setStatus("gasStatus", "Belum ada folder akun di Google Drive.");
-          return;
-        }
-        setStatus("gasStatus", `${list.length} akun ditemukan di Google Drive. Klik salah satu untuk melihat isinya.`);
-        list.forEach((acc) => {
-          const btn = document.createElement("button");
-          btn.className = "acc-pill" + (selectedDriveAccount === acc.name ? " active" : "");
-          btn.textContent = `@${acc.name}`;
-          btn.onclick = () => selectDriveAccount(acc.name);
-          wrap.appendChild(btn);
-        });
-      } catch (e) {
-        setStatus("gasStatus", `Error: ${e.message} (Pastikan Code.gs sudah di-update & deploy versi baru)`);
-      }
-    }
-
-    function decodeTikTokTs(idStr) {
-      try {
-        if (!/^\d{15,20}$/.test(idStr)) return 0;
-        const sec = Number(BigInt(idStr) >> 32n);
-        return sec * 1000;
-      } catch (_) {
-        return 0;
-      }
-    }
-
-    async function selectDriveAccount(username) {
-      selectedDriveAccount = username;
-      document.querySelectorAll(".acc-pill").forEach((el) => {
-        el.classList.toggle("active", el.textContent === `@${username}`);
-      });
-      setStatus("gasStatus", `Memuat media @${username} dari Google Drive...`);
-      try {
-        const data = await callGalleryApi("list_media", username);
-        galleryItems = (data.items || []).map((it) => ({
-          ...it,
-          tiktokTs: decodeTikTokTs(it.id) || it.createdAt
-        }));
-        const tot = data.totals || { video: 0, photo: 0, story: 0 };
-        document.getElementById("totVideo").textContent = tot.video;
-        document.getElementById("totPhoto").textContent = tot.photo;
-        document.getElementById("totStory").textContent = tot.story;
-        document.getElementById("totAll").textContent = tot.video + tot.photo + tot.story;
-        document.getElementById("galleryTitle").textContent = `Galeri @${username}`;
-        document.getElementById("mediaSection").style.display = "block";
-        setStatus("gasStatus", `Menampilkan ${galleryItems.length} media dari @${username}.`);
-        renderGallery();
-      } catch (e) {
-        setStatus("gasStatus", `Gagal memuat media: ${e.message}`);
-      }
-    }
-
-    function renderGallery() {
-      const filter = document.getElementById("filterType").value;
-      const sort = document.getElementById("sortOrder").value;
-      const grid = document.getElementById("galleryGrid");
-      grid.innerHTML = "";
-
-      let list = galleryItems.filter((it) => filter === "all" || it.type === filter);
-      list.sort((a, b) => {
-        if (sort === "drive_desc") return b.createdAt - a.createdAt;
-        if (sort === "drive_asc") return a.createdAt - b.createdAt;
-        if (sort === "tt_desc") return b.tiktokTs - a.tiktokTs;
-        if (sort === "tt_asc") return a.tiktokTs - b.tiktokTs;
-        return 0;
-      });
-
-      if (list.length === 0) {
-        grid.innerHTML = `<p class="meta">Tidak ada media untuk filter ini.</p>`;
-        return;
-      }
-
-      list.forEach((it) => {
-        const card = document.createElement("div");
-        card.className = "media-card";
-        card.onclick = () => openMediaModal(it);
-        const ttDate = new Date(it.tiktokTs).toLocaleDateString("id-ID");
-        const drvDate = new Date(it.createdAt).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" });
-        card.innerHTML = `
-          <div class="media-thumb">
-            <img src="${it.thumbUrl}" loading="lazy" alt="${it.name}" onerror="this.style.display='none'" />
-            <span class="media-type">${it.type.toUpperCase()}</span>
-          </div>
-          <div class="media-info">
-            <strong style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${it.name}</strong>
-            <span>Upload TT: ${ttDate}</span>
-            <span>Masuk Drive: ${drvDate}</span>
-          </div>
-        `;
-        grid.appendChild(card);
-      });
-    }
-
-    function openMediaModal(it) {
-      document.getElementById("modalTitle").textContent = `@${selectedDriveAccount} • ${it.name}`;
-      const body = document.getElementById("modalBody");
-      if (it.slides && it.slides.length > 0) {
-        body.innerHTML = `
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
-            ${it.slides.map((s) => `
-              <div style="background:var(--card-inner);padding:8px;border-radius:8px;text-align:center;">
-                <img src="${s.thumbUrl.replace("sz=w400", "sz=w1000")}" style="width:100%;border-radius:6px;" />
-                <a href="${s.downloadUrl}" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;font-size:0.85rem;">⬇ Download ${s.name}</a>
-              </div>
-            `).join("")}
-          </div>
-        `;
-      } else {
-        body.innerHTML = `
-          <iframe src="${it.previewUrl}" style="width:100%;height:480px;border:none;border-radius:8px;background:#000;" allow="autoplay"></iframe>
-          <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;">
-            <a href="${it.downloadUrl}" target="_blank" rel="noopener"><button class="btn-success">⬇ Download File</button></a>
-            <a href="${it.previewUrl}" target="_blank" rel="noopener"><button class="btn-ghost">Buka di Google Drive ↗</button></a>
-          </div>
-        `;
-      }
-      document.getElementById("mediaModal").style.display = "flex";
-    }
-
-    function closeModal() {
-      document.getElementById("mediaModal").style.display = "none";
-      document.getElementById("modalBody").innerHTML = "";
-    }
   </script>
 </body>
 </html>
