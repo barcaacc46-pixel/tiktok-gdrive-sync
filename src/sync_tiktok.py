@@ -1,0 +1,307 @@
+"""
+TikTok to Google Drive Parallel Syncer.
+
+Monitors configured TikTok usernames, detects new videos and photo slides,
+downloads up to 10 items concurrently, uploads them to Google Drive via rclone,
+and maintains history.json on Google Drive to prevent duplicates.
+"""
+
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+ACCOUNTS_FILE = ROOT_DIR / "accounts.json"
+RCLONE_REMOTE = os.environ.get("RCLONE_REMOTE", "gdrive")
+TIKTOK_COOKIES = os.environ.get("TIKTOK_COOKIES", "").strip()
+TIKWM_API = "https://www.tikwm.com/api/"
+
+
+async def run_cmd(*args: str) -> tuple[int, str, str]:
+    """Run an external command asynchronously and return (returncode, stdout, stderr)."""
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    return (
+        proc.returncode or 0,
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+    )
+
+
+def load_config() -> dict[str, Any]:
+    """Load accounts.json configuration."""
+    if not ACCOUNTS_FILE.exists():
+        return {"drive_folder": "TikTokSync", "max_concurrent_downloads": 10, "accounts": []}
+    with ACCOUNTS_FILE.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+async def load_history(drive_folder: str, work_dir: Path) -> dict[str, list[str]]:
+    """Download history.json from Google Drive, or return empty dict if not found."""
+    local_history = work_dir / "history.json"
+    remote_path = f"{RCLONE_REMOTE}:{drive_folder}/history.json"
+    code, _, _ = await run_cmd("rclone", "copyto", remote_path, str(local_history))
+    if code == 0 and local_history.exists():
+        try:
+            with local_history.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
+async def save_history(drive_folder: str, work_dir: Path, history: dict[str, list[str]]) -> None:
+    """Upload updated history.json back to Google Drive."""
+    local_history = work_dir / "history.json"
+    with local_history.open("w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2)
+    remote_path = f"{RCLONE_REMOTE}:{drive_folder}/history.json"
+    code, _, err = await run_cmd("rclone", "copyto", str(local_history), remote_path)
+    if code != 0:
+        print(f"[WARN] Failed to upload history.json: {err.strip()}")
+
+
+async def fetch_posts_ytdlp(username: str, cookies_file: Path | None) -> list[dict[str, str]]:
+    """Fetch post IDs and URLs for a TikTok user via yt-dlp flat-playlist."""
+    url = f"https://www.tiktok.com/@{username}"
+    cmd = ["yt-dlp", "--flat-playlist", "--dump-json", "--no-warnings", url]
+    if cookies_file:
+        cmd.extend(["--cookies", str(cookies_file)])
+
+    code, out, err = await run_cmd(*cmd)
+    if code != 0:
+        print(f"[INFO] yt-dlp listing for @{username} returned {code}: {err.strip()[:200]}")
+        return []
+
+    posts: list[dict[str, str]] = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+            vid = str(item.get("id") or "")
+            if vid:
+                posts.append(
+                    {
+                        "id": vid,
+                        "url": item.get("webpage_url") or f"https://www.tiktok.com/@{username}/video/{vid}",
+                    }
+                )
+        except json.JSONDecodeError:
+            continue
+    return posts
+
+
+async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> list[dict[str, str]]:
+    """Fallback: fetch all user posts via TikWM public API with cursor pagination."""
+    posts: list[dict[str, str]] = []
+    cursor = "0"
+    has_more = True
+
+    while has_more:
+        params = {"unique_id": username, "count": "33", "cursor": cursor}
+        try:
+            async with session.get(f"{TIKWM_API}user/posts", params=params, timeout=20) as resp:
+                if resp.status != 200:
+                    break
+                payload = await resp.json()
+        except Exception as exc:
+            print(f"[WARN] TikWM listing failed for @{username}: {exc}")
+            break
+
+        data = payload.get("data") or {}
+        videos = data.get("videos") or []
+        for v in videos:
+            vid = str(v.get("video_id") or "")
+            if vid:
+                posts.append(
+                    {
+                        "id": vid,
+                        "url": f"https://www.tiktok.com/@{username}/video/{vid}",
+                    }
+                )
+
+        has_more = bool(data.get("hasMore"))
+        cursor = str(data.get("cursor") or "0")
+        if not videos:
+            break
+        await asyncio.sleep(1)
+
+    return posts
+
+
+async def download_slide_or_fallback(
+    session: aiohttp.ClientSession, post_url: str, dest_dir: Path, vid: str
+) -> bool:
+    """Download photo slide images (+ audio) or video via TikWM when yt-dlp fails."""
+    try:
+        async with session.get(TIKWM_API, params={"url": post_url, "hd": "1"}, timeout=30) as resp:
+            if resp.status != 200:
+                return False
+            payload = await resp.json()
+    except Exception:
+        return False
+
+    data = payload.get("data") or {}
+    images = data.get("images") or []
+    if images:
+        slide_dir = dest_dir / vid
+        slide_dir.mkdir(parents=True, exist_ok=True)
+        for idx, img_url in enumerate(images, start=1):
+            async with session.get(img_url, timeout=30) as img_resp:
+                if img_resp.status == 200:
+                    (slide_dir / f"slide_{idx:02d}.jpg").write_bytes(await img_resp.read())
+        music_url = data.get("music")
+        if music_url:
+            async with session.get(music_url, timeout=30) as m_resp:
+                if m_resp.status == 200:
+                    (slide_dir / "audio.mp3").write_bytes(await m_resp.read())
+        return any(slide_dir.iterdir())
+
+    play_url = data.get("hdplay") or data.get("play")
+    if play_url:
+        async with session.get(play_url, timeout=60) as v_resp:
+            if v_resp.status == 200:
+                (dest_dir / f"{vid}.mp4").write_bytes(await v_resp.read())
+                return True
+
+    return False
+
+
+async def process_post(
+    sem: asyncio.Semaphore,
+    session: aiohttp.ClientSession,
+    username: str,
+    post: dict[str, str],
+    drive_folder: str,
+    cookies_file: Path | None,
+    tmp_root: Path,
+) -> str | None:
+    """Download one post (video or slide) and move it to Google Drive. Returns vid on success."""
+    vid = post["id"]
+    post_url = post["url"]
+
+    async with sem:
+        item_dir = tmp_root / f"{username}_{vid}"
+        item_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            cmd = [
+                "yt-dlp",
+                "--no-warnings",
+                "--no-part",
+                "-o",
+                str(item_dir / "%(id)s.%(ext)s"),
+                post_url,
+            ]
+            if cookies_file:
+                cmd.extend(["--cookies", str(cookies_file)])
+
+            code, _, _ = await run_cmd(*cmd)
+            has_files = any(item_dir.iterdir())
+
+            if code != 0 or not has_files:
+                ok = await download_slide_or_fallback(session, post_url, item_dir, vid)
+                if not ok:
+                    print(f"[FAIL] @{username} -> {vid}")
+                    return None
+
+            remote_dest = f"{RCLONE_REMOTE}:{drive_folder}/{username}/"
+            up_code, _, up_err = await run_cmd("rclone", "move", str(item_dir), remote_dest)
+            if up_code != 0:
+                print(f"[UPLOAD FAIL] @{username} -> {vid}: {up_err.strip()[:200]}")
+                return None
+
+            print(f"[OK] @{username} -> {vid}")
+            return vid
+        finally:
+            shutil.rmtree(item_dir, ignore_errors=True)
+
+
+async def sync_account(
+    sem: asyncio.Semaphore,
+    session: aiohttp.ClientSession,
+    username: str,
+    drive_folder: str,
+    history: dict[str, list[str]],
+    cookies_file: Path | None,
+    tmp_root: Path,
+) -> None:
+    """Check a single TikTok account and download all unseen posts in parallel."""
+    clean_user = username.strip().lstrip("@")
+    if not clean_user:
+        return
+
+    print(f"\n=== Checking @{clean_user} ===")
+    posts = await fetch_posts_ytdlp(clean_user, cookies_file)
+    if not posts:
+        posts = await fetch_posts_tikwm(session, clean_user)
+
+    if not posts:
+        print(f"[INFO] No posts found for @{clean_user} (account empty, private, or rate-limited).")
+        return
+
+    seen = set(history.get(clean_user, []))
+    pending = [p for p in posts if p["id"] not in seen]
+    print(f"[INFO] @{clean_user}: {len(posts)} total found, {len(pending)} new to download.")
+
+    if not pending:
+        return
+
+    tasks = [
+        process_post(sem, session, clean_user, post, drive_folder, cookies_file, tmp_root)
+        for post in pending
+    ]
+    results = await asyncio.gather(*tasks)
+
+    newly_done = [vid for vid in results if vid is not None]
+    if newly_done:
+        seen.update(newly_done)
+        history[clean_user] = sorted(seen)
+
+
+async def main() -> None:
+    config = load_config()
+    accounts: list[str] = config.get("accounts") or []
+    drive_folder: str = config.get("drive_folder") or "TikTokSync"
+    max_concurrent: int = int(config.get("max_concurrent_downloads") or 10)
+
+    if not accounts:
+        print("[INFO] No TikTok accounts configured in accounts.json. Exiting.")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        cookies_file: Path | None = None
+        if TIKTOK_COOKIES:
+            cookies_file = tmp_root / "cookies.txt"
+            cookies_file.write_text(TIKTOK_COOKIES, encoding="utf-8")
+
+        history = await load_history(drive_folder, tmp_root)
+        sem = asyncio.Semaphore(max_concurrent)
+
+        headers = {"User-Agent": "Mozilla/5.0"}
+        async with aiohttp.ClientSession(headers=headers) as session:
+            for username in accounts:
+                await sync_account(
+                    sem, session, username, drive_folder, history, cookies_file, tmp_root
+                )
+
+        await save_history(drive_folder, tmp_root, history)
+        print("\n=== Sync Complete ===")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

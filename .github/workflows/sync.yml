@@ -1,0 +1,39 @@
+name: TikTok to Google Drive Sync
+
+on:
+  schedule:
+    # Cek otomatis setiap 15 menit (aman dari rate-limit TikTok & hemat kuota)
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: tiktok-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Setup rclone
+        uses: AnimMouse/setup-rclone@v1
+        with:
+          rclone_config: ${{ secrets.RCLONE_CONF }}
+
+      - name: Run TikTok Sync
+        env:
+          RCLONE_REMOTE: gdrive
+          TIKTOK_COOKIES: ${{ secrets.TIKTOK_COOKIES }}
+        run: python src/sync_tiktok.py
