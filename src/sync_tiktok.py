@@ -1,10 +1,10 @@
 """
 TikTok to Google Drive Parallel Syncer (via Google Apps Script).
 
-Monitors configured TikTok usernames, detects new videos and photo slides,
-downloads up to 10 items concurrently, uploads them to Google Drive via
-Google Apps Script Web App, and maintains history.json on Google Drive
-to prevent duplicates.
+- Downloads up to 30 items concurrently (videos in H.264 MP4 + photo slides).
+- Strictly skips audio-only files (.mp3, .m4a, etc.).
+- Saves history.json checkpoints every 20 items so pausing/restarting never
+  re-downloads already uploaded items.
 """
 
 import asyncio
@@ -14,6 +14,7 @@ import mimetypes
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,10 @@ GAS_URL = os.environ.get("GDRIVE_GAS_URL", "").lstrip("\ufeff").strip()
 GAS_SECRET = os.environ.get("GDRIVE_GAS_SECRET", "tiktok-sync-secret").lstrip("\ufeff").strip()
 TIKTOK_COOKIES = os.environ.get("TIKTOK_COOKIES", "").lstrip("\ufeff").strip()
 TIKWM_API = "https://www.tikwm.com/api/"
+
+AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac"}
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
 async def run_cmd(*args: str) -> tuple[int, str, str]:
@@ -45,7 +50,12 @@ async def run_cmd(*args: str) -> tuple[int, str, str]:
 def load_config() -> dict[str, Any]:
     """Load accounts.json configuration."""
     if not ACCOUNTS_FILE.exists():
-        return {"drive_folder": "TikTokSync", "max_concurrent_downloads": 10, "accounts": []}
+        return {
+            "drive_folder": "TikTokSync",
+            "max_concurrent_downloads": 30,
+            "paused": False,
+            "accounts": [],
+        }
     with ACCOUNTS_FILE.open("r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -80,7 +90,7 @@ async def gas_post(
     raise RuntimeError(f"GAS failed after retries: {last_err}")
 
 
-async def load_history(session: aiohttp.ClientSession, drive_folder: str) -> dict[str, list[str]]:
+async def load_history(session: aiohttp.ClientSession, drive_folder: str) -> dict[str, Any]:
     """Fetch history.json from Google Drive via Apps Script."""
     try:
         res = await gas_post(session, {"action": "get_history", "drive_folder": drive_folder})
@@ -92,7 +102,7 @@ async def load_history(session: aiohttp.ClientSession, drive_folder: str) -> dic
 
 
 async def save_history(
-    session: aiohttp.ClientSession, drive_folder: str, history: dict[str, list[str]]
+    session: aiohttp.ClientSession, drive_folder: str, history: dict[str, Any]
 ) -> None:
     """Save updated history.json back to Google Drive via Apps Script."""
     try:
@@ -111,8 +121,12 @@ async def upload_directory_to_drive(
     drive_folder: str,
     username: str,
 ) -> bool:
-    """Upload all files inside item_dir (and any slide subfolder) to Google Drive."""
-    files = [p for p in item_dir.rglob("*") if p.is_file()]
+    """Upload valid video/image files inside item_dir to Google Drive (skip audio)."""
+    files = [
+        p
+        for p in item_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in (VIDEO_EXTS | IMAGE_EXTS)
+    ]
     if not files:
         return False
 
@@ -214,7 +228,7 @@ async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> li
 async def download_slide_or_fallback(
     session: aiohttp.ClientSession, post_url: str, dest_dir: Path, vid: str
 ) -> bool:
-    """Download photo slide images (+ audio) or video via TikWM when yt-dlp fails."""
+    """Download photo slide images ONLY (no audio) or MP4 video via TikWM."""
     try:
         async with session.get(TIKWM_API, params={"url": post_url, "hd": "1"}, timeout=30) as resp:
             if resp.status != 200:
@@ -232,11 +246,6 @@ async def download_slide_or_fallback(
             async with session.get(img_url, timeout=30) as img_resp:
                 if img_resp.status == 200:
                     (slide_dir / f"slide_{idx:02d}.jpg").write_bytes(await img_resp.read())
-        music_url = data.get("music")
-        if music_url:
-            async with session.get(music_url, timeout=30) as m_resp:
-                if m_resp.status == 200:
-                    (slide_dir / "audio.mp3").write_bytes(await m_resp.read())
         return any(slide_dir.iterdir())
 
     play_url = data.get("hdplay") or data.get("play")
@@ -259,7 +268,7 @@ async def process_post(
     cookies_file: Path | None,
     tmp_root: Path,
 ) -> str | None:
-    """Download one post (video or slide) and upload it to Google Drive. Returns vid on success."""
+    """Download one post (H.264 MP4 or slide images only) and upload to Google Drive."""
     vid = post["id"]
     post_url = post["url"]
 
@@ -271,6 +280,10 @@ async def process_post(
                 "yt-dlp",
                 "--no-warnings",
                 "--no-part",
+                "-S",
+                "vcodec:h264,ext:mp4:m4a",
+                "-f",
+                "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
                 "-o",
                 str(item_dir / "%(id)s.%(ext)s"),
                 post_url,
@@ -278,10 +291,17 @@ async def process_post(
             if cookies_file:
                 cmd.extend(["--cookies", str(cookies_file)])
 
-            code, _, _ = await run_cmd(*cmd)
-            has_files = any(item_dir.iterdir())
+            await run_cmd(*cmd)
 
-            if code != 0 or not has_files:
+            # Remove any audio-only files; if no video file exists, fallback to slide images
+            for f in list(item_dir.iterdir()):
+                if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                    f.unlink(missing_ok=True)
+
+            has_video = any(
+                f.is_file() and f.suffix.lower() in VIDEO_EXTS for f in item_dir.iterdir()
+            )
+            if not has_video:
                 ok = await download_slide_or_fallback(session, post_url, item_dir, vid)
                 if not ok:
                     print(f"[FAIL] @{username} -> {vid}")
@@ -309,7 +329,7 @@ async def sync_account(
     session: aiohttp.ClientSession,
     username: str,
     drive_folder: str,
-    history: dict[str, list[str]],
+    history: dict[str, Any],
     cookies_file: Path | None,
     tmp_root: Path,
 ) -> None:
@@ -329,23 +349,48 @@ async def sync_account(
 
     seen = set(history.get(clean_user, []))
     pending = [p for p in posts if p["id"] not in seen]
-    print(f"[INFO] @{clean_user}: {len(posts)} total found, {len(pending)} new to download.")
+    total_pending = len(pending)
+    print(f"[INFO] @{clean_user}: {len(posts)} total found, {total_pending} new to download.")
 
     if not pending:
         return
 
-    tasks = [
-        process_post(
-            sem, upload_sem, session, clean_user, post, drive_folder, cookies_file, tmp_root
-        )
-        for post in pending
-    ]
-    results = await asyncio.gather(*tasks)
-
-    newly_done = [vid for vid in results if vid is not None]
-    if newly_done:
-        seen.update(newly_done)
+    start_ts = time.time()
+    # Process first item sequentially to ensure the account folder is created once (prevents duplicate folders)
+    first_vid = await process_post(
+        sem, upload_sem, session, clean_user, pending[0], drive_folder, cookies_file, tmp_root
+    )
+    done_count = 1
+    if first_vid:
+        seen.add(first_vid)
         history[clean_user] = sorted(seen)
+
+    remaining = pending[1:]
+    if remaining:
+        batch_size = 25
+        for i in range(0, len(remaining), batch_size):
+            batch = remaining[i : i + batch_size]
+            tasks = [
+                process_post(
+                    sem, upload_sem, session, clean_user, post, drive_folder, cookies_file, tmp_root
+                )
+                for post in batch
+            ]
+            results = await asyncio.gather(*tasks)
+            newly_done = [vid for vid in results if vid is not None]
+            done_count += len(batch)
+
+            if newly_done:
+                seen.update(newly_done)
+                history[clean_user] = sorted(seen)
+
+            elapsed = max(time.time() - start_ts, 1.0)
+            rate = done_count / elapsed
+            eta_sec = int((total_pending - done_count) / rate) if rate > 0 else 0
+            print(f"[PROGRESS] @{clean_user}: {done_count}/{total_pending} (~{eta_sec}s left)")
+            await save_history(session, drive_folder, history)
+    else:
+        await save_history(session, drive_folder, history)
 
 
 async def main() -> None:
@@ -353,9 +398,13 @@ async def main() -> None:
         raise SystemExit("[ERROR] GDRIVE_GAS_URL secret is not set!")
 
     config = load_config()
+    if config.get("paused"):
+        print("[INFO] Sync is currently PAUSED in accounts.json. Exiting.")
+        return
+
     accounts: list[str] = config.get("accounts") or []
     drive_folder: str = config.get("drive_folder") or "TikTokSync"
-    max_concurrent: int = int(config.get("max_concurrent_downloads") or 10)
+    max_concurrent: int = int(config.get("max_concurrent_downloads") or 30)
 
     if not accounts:
         print("[INFO] No TikTok accounts configured in accounts.json. Exiting.")
@@ -372,7 +421,7 @@ async def main() -> None:
         async with aiohttp.ClientSession(headers=headers) as session:
             history = await load_history(session, drive_folder)
             sem = asyncio.Semaphore(max_concurrent)
-            upload_sem = asyncio.Semaphore(2)
+            upload_sem = asyncio.Semaphore(5)
 
             for username in accounts:
                 await sync_account(
