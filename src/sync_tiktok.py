@@ -21,9 +21,9 @@ import aiohttp
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ACCOUNTS_FILE = ROOT_DIR / "accounts.json"
-GAS_URL = os.environ.get("GDRIVE_GAS_URL", "").strip()
-GAS_SECRET = os.environ.get("GDRIVE_GAS_SECRET", "tiktok-sync-secret").strip()
-TIKTOK_COOKIES = os.environ.get("TIKTOK_COOKIES", "").strip()
+GAS_URL = os.environ.get("GDRIVE_GAS_URL", "").lstrip("\ufeff").strip()
+GAS_SECRET = os.environ.get("GDRIVE_GAS_SECRET", "tiktok-sync-secret").lstrip("\ufeff").strip()
+TIKTOK_COOKIES = os.environ.get("TIKTOK_COOKIES", "").lstrip("\ufeff").strip()
 TIKWM_API = "https://www.tikwm.com/api/"
 
 
