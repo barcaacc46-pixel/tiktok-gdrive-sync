@@ -226,18 +226,30 @@ async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> li
 
 
 async def download_slide_or_fallback(
-    session: aiohttp.ClientSession, post_url: str, dest_dir: Path, vid: str
+    session: aiohttp.ClientSession,
+    tikwm_sem: asyncio.Semaphore,
+    post_url: str,
+    dest_dir: Path,
+    vid: str,
 ) -> bool:
-    """Download photo slide images ONLY (no audio) or MP4 video via TikWM."""
-    try:
-        async with session.get(TIKWM_API, params={"url": post_url, "hd": "1"}, timeout=30) as resp:
-            if resp.status != 200:
-                return False
-            payload = await resp.json()
-    except Exception:
-        return False
+    """Download photo slide images ONLY (no audio) or MP4 video via TikWM (rate-limited)."""
+    data: dict[str, Any] = {}
+    for attempt in range(3):
+        async with tikwm_sem:
+            try:
+                async with session.get(TIKWM_API, params={"url": post_url, "hd": "1"}, timeout=30) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json()
+                        data = payload.get("data") or {}
+                        if data:
+                            await asyncio.sleep(1.1)
+                            break
+            except Exception:
+                pass
+            await asyncio.sleep(1.5 * (attempt + 1))
 
-    data = payload.get("data") or {}
+    if not data:
+        return False
     images = data.get("images") or []
     if images:
         slide_dir = dest_dir / vid
@@ -261,6 +273,7 @@ async def download_slide_or_fallback(
 async def process_post(
     sem: asyncio.Semaphore,
     upload_sem: asyncio.Semaphore,
+    tikwm_sem: asyncio.Semaphore,
     session: aiohttp.ClientSession,
     username: str,
     post: dict[str, str],
@@ -302,7 +315,7 @@ async def process_post(
                 f.is_file() and f.suffix.lower() in VIDEO_EXTS for f in item_dir.iterdir()
             )
             if not has_video:
-                ok = await download_slide_or_fallback(session, post_url, item_dir, vid)
+                ok = await download_slide_or_fallback(session, tikwm_sem, post_url, item_dir, vid)
                 if not ok:
                     print(f"[FAIL] @{username} -> {vid}")
                     return None
@@ -326,6 +339,7 @@ async def process_post(
 async def sync_account(
     sem: asyncio.Semaphore,
     upload_sem: asyncio.Semaphore,
+    tikwm_sem: asyncio.Semaphore,
     session: aiohttp.ClientSession,
     username: str,
     drive_folder: str,
@@ -363,7 +377,7 @@ async def sync_account(
     start_ts = time.time()
     # Process first item sequentially to ensure the account folder is created once (prevents duplicate folders)
     first_vid = await process_post(
-        sem, upload_sem, session, clean_user, pending[0], drive_folder, cookies_file, tmp_root
+        sem, upload_sem, tikwm_sem, session, clean_user, pending[0], drive_folder, cookies_file, tmp_root
     )
     done_count = 1
     if first_vid:
@@ -377,7 +391,7 @@ async def sync_account(
             batch = remaining[i : i + batch_size]
             tasks = [
                 process_post(
-                    sem, upload_sem, session, clean_user, post, drive_folder, cookies_file, tmp_root
+                    sem, upload_sem, tikwm_sem, session, clean_user, post, drive_folder, cookies_file, tmp_root
                 )
                 for post in batch
             ]
@@ -427,10 +441,11 @@ async def main() -> None:
             history = await load_history(session, drive_folder)
             sem = asyncio.Semaphore(max_concurrent)
             upload_sem = asyncio.Semaphore(5)
+            tikwm_sem = asyncio.Semaphore(1)
 
             for username in accounts:
                 await sync_account(
-                    sem, upload_sem, session, username, drive_folder, history, cookies_file, tmp_root
+                    sem, upload_sem, tikwm_sem, session, username, drive_folder, history, cookies_file, tmp_root
                 )
 
             await save_history(session, drive_folder, history)
