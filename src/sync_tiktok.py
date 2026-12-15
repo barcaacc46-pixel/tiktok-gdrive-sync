@@ -242,11 +242,11 @@ async def download_slide_or_fallback(
                         payload = await resp.json()
                         data = payload.get("data") or {}
                         if data:
-                            await asyncio.sleep(1.1)
+                            await asyncio.sleep(0.35)
                             break
             except Exception:
                 pass
-            await asyncio.sleep(1.5 * (attempt + 1))
+            await asyncio.sleep(0.8 * (attempt + 1))
 
     if not data:
         return False
@@ -254,10 +254,13 @@ async def download_slide_or_fallback(
     if images:
         slide_dir = dest_dir / vid
         slide_dir.mkdir(parents=True, exist_ok=True)
-        for idx, img_url in enumerate(images, start=1):
+
+        async def _dl_img(idx: int, img_url: str) -> None:
             async with session.get(img_url, timeout=30) as img_resp:
                 if img_resp.status == 200:
                     (slide_dir / f"slide_{idx:02d}.jpg").write_bytes(await img_resp.read())
+
+        await asyncio.gather(*[_dl_img(idx, url) for idx, url in enumerate(images, start=1)])
         return any(slide_dir.iterdir())
 
     play_url = data.get("hdplay") or data.get("play")
@@ -386,7 +389,7 @@ async def sync_account(
 
     remaining = pending[1:]
     if remaining:
-        batch_size = 25
+        batch_size = 50
         for i in range(0, len(remaining), batch_size):
             batch = remaining[i : i + batch_size]
             tasks = [
@@ -423,7 +426,7 @@ async def main() -> None:
 
     accounts: list[str] = config.get("accounts") or []
     drive_folder: str = config.get("drive_folder") or "TikTokSync"
-    max_concurrent: int = int(config.get("max_concurrent_downloads") or 30)
+    max_concurrent: int = int(config.get("max_concurrent_downloads") or 50)
 
     if not accounts:
         print("[INFO] No TikTok accounts configured in accounts.json. Exiting.")
@@ -440,8 +443,8 @@ async def main() -> None:
         async with aiohttp.ClientSession(headers=headers) as session:
             history = await load_history(session, drive_folder)
             sem = asyncio.Semaphore(max_concurrent)
-            upload_sem = asyncio.Semaphore(5)
-            tikwm_sem = asyncio.Semaphore(1)
+            upload_sem = asyncio.Semaphore(12)
+            tikwm_sem = asyncio.Semaphore(3)
 
             for username in accounts:
                 await sync_account(
