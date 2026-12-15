@@ -187,9 +187,9 @@ async def fetch_posts_ytdlp(username: str, cookies_file: Path | None) -> list[di
     return posts
 
 
-async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> list[dict[str, str]]:
-    """Fallback: fetch all user posts via TikWM public API with cursor pagination."""
-    posts: list[dict[str, str]] = []
+async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> list[dict[str, Any]]:
+    """Fetch all user posts via TikWM API, including direct video/image URLs for fast download."""
+    posts: list[dict[str, Any]] = []
     cursor = "0"
     has_more = True
 
@@ -213,6 +213,8 @@ async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> li
                     {
                         "id": vid,
                         "url": f"https://www.tiktok.com/@{username}/video/{vid}",
+                        "direct_video": v.get("hdplay") or v.get("play") or "",
+                        "direct_images": v.get("images") or [],
                     }
                 )
 
@@ -220,7 +222,7 @@ async def fetch_posts_tikwm(session: aiohttp.ClientSession, username: str) -> li
         cursor = str(data.get("cursor") or "0")
         if not videos:
             break
-        await asyncio.sleep(1)
+        await asyncio.sleep(0.4)
 
     return posts
 
@@ -279,49 +281,80 @@ async def process_post(
     tikwm_sem: asyncio.Semaphore,
     session: aiohttp.ClientSession,
     username: str,
-    post: dict[str, str],
+    post: dict[str, Any],
     drive_folder: str,
     cookies_file: Path | None,
     tmp_root: Path,
 ) -> str | None:
-    """Download one post (H.264 MP4 or slide images only) and upload to Google Drive."""
+    """Download one post (direct CDN fast-path, then yt-dlp/TikWM fallback) and upload to Drive."""
     vid = post["id"]
     post_url = post["url"]
+    direct_images: list[str] = post.get("direct_images") or []
+    direct_video: str = post.get("direct_video") or ""
 
     async with sem:
         item_dir = tmp_root / f"{username}_{vid}"
         item_dir.mkdir(parents=True, exist_ok=True)
         try:
-            cmd = [
-                "yt-dlp",
-                "--no-warnings",
-                "--no-part",
-                "-S",
-                "vcodec:h264,ext:mp4:m4a",
-                "-f",
-                "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-                "-o",
-                str(item_dir / "%(id)s.%(ext)s"),
-                post_url,
-            ]
-            if cookies_file:
-                cmd.extend(["--cookies", str(cookies_file)])
+            got_media = False
 
-            await run_cmd(*cmd)
+            # Fast-path 1: Direct photo slide images
+            if direct_images:
+                slide_dir = item_dir / vid
+                slide_dir.mkdir(parents=True, exist_ok=True)
 
-            # Remove any audio-only files; if no video file exists, fallback to slide images
-            for f in list(item_dir.iterdir()):
-                if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
-                    f.unlink(missing_ok=True)
+                async def _dl_direct_img(idx: int, img_url: str) -> None:
+                    try:
+                        async with session.get(img_url, timeout=30) as img_resp:
+                            if img_resp.status == 200:
+                                (slide_dir / f"slide_{idx:02d}.jpg").write_bytes(await img_resp.read())
+                    except Exception:
+                        pass
 
-            has_video = any(
-                f.is_file() and f.suffix.lower() in VIDEO_EXTS for f in item_dir.iterdir()
-            )
-            if not has_video:
-                ok = await download_slide_or_fallback(session, tikwm_sem, post_url, item_dir, vid)
-                if not ok:
-                    print(f"[FAIL] @{username} -> {vid}")
-                    return None
+                await asyncio.gather(*[_dl_direct_img(i, u) for i, u in enumerate(direct_images, start=1)])
+                got_media = any(slide_dir.iterdir())
+
+            # Fast-path 2: Direct CDN MP4 video (no subprocess overhead)
+            if not got_media and direct_video:
+                try:
+                    async with session.get(direct_video, timeout=60) as v_resp:
+                        if v_resp.status == 200:
+                            (item_dir / f"{vid}.mp4").write_bytes(await v_resp.read())
+                            got_media = True
+                except Exception:
+                    pass
+
+            # Fallback: yt-dlp -> TikWM detail
+            if not got_media:
+                cmd = [
+                    "yt-dlp",
+                    "--no-warnings",
+                    "--no-part",
+                    "-S",
+                    "vcodec:h264,ext:mp4:m4a",
+                    "-f",
+                    "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+                    "-o",
+                    str(item_dir / "%(id)s.%(ext)s"),
+                    post_url,
+                ]
+                if cookies_file:
+                    cmd.extend(["--cookies", str(cookies_file)])
+
+                await run_cmd(*cmd)
+
+                for f in list(item_dir.iterdir()):
+                    if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                        f.unlink(missing_ok=True)
+
+                has_video = any(
+                    f.is_file() and f.suffix.lower() in VIDEO_EXTS for f in item_dir.iterdir()
+                )
+                if not has_video:
+                    ok = await download_slide_or_fallback(session, tikwm_sem, post_url, item_dir, vid)
+                    if not ok:
+                        print(f"[FAIL] @{username} -> {vid}")
+                        return None
 
             try:
                 uploaded = await upload_directory_to_drive(
@@ -356,9 +389,9 @@ async def sync_account(
         return
 
     print(f"\n=== Checking @{clean_user} ===")
-    posts = await fetch_posts_ytdlp(clean_user, cookies_file)
+    posts = await fetch_posts_tikwm(session, clean_user)
     if not posts:
-        posts = await fetch_posts_tikwm(session, clean_user)
+        posts = await fetch_posts_ytdlp(clean_user, cookies_file)
 
     if not posts:
         print(f"[INFO] No posts found for @{clean_user} (account empty, private, or rate-limited).")
@@ -389,7 +422,7 @@ async def sync_account(
 
     remaining = pending[1:]
     if remaining:
-        batch_size = 50
+        batch_size = 100
         for i in range(0, len(remaining), batch_size):
             batch = remaining[i : i + batch_size]
             tasks = [
@@ -426,7 +459,7 @@ async def main() -> None:
 
     accounts: list[str] = config.get("accounts") or []
     drive_folder: str = config.get("drive_folder") or "TikTokSync"
-    max_concurrent: int = int(config.get("max_concurrent_downloads") or 50)
+    max_concurrent: int = int(config.get("max_concurrent_downloads") or 80)
 
     if not accounts:
         print("[INFO] No TikTok accounts configured in accounts.json. Exiting.")
@@ -443,8 +476,8 @@ async def main() -> None:
         async with aiohttp.ClientSession(headers=headers) as session:
             history = await load_history(session, drive_folder)
             sem = asyncio.Semaphore(max_concurrent)
-            upload_sem = asyncio.Semaphore(12)
-            tikwm_sem = asyncio.Semaphore(3)
+            upload_sem = asyncio.Semaphore(20)
+            tikwm_sem = asyncio.Semaphore(5)
 
             for username in accounts:
                 await sync_account(

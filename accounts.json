@@ -1,6 +1,6 @@
 {
   "drive_folder": "TikTokSync",
-  "max_concurrent_downloads": 50,
+  "max_concurrent_downloads": 80,
   "paused": false,
   "accounts": [
     "tasyaolivie",
